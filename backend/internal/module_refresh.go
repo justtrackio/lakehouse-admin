@@ -81,18 +81,36 @@ func (m *ModuleRefresh) Run(ctx context.Context) error {
 func (m *ModuleRefresh) runRefreshCycle(ctx context.Context) {
 	m.logger.Info(ctx, "starting scheduled table refresh")
 
-	err := m.sqlClient.WithTx(ctx, func(cttx sqlc.Tx) error {
-		if _, err := m.service.RefreshFull(cttx); err != nil {
-			return fmt.Errorf("could not complete scheduled full refresh: %w", err)
-		}
-
-		return nil
-	})
-	if err != nil {
-		m.logger.Error(ctx, "failed scheduled table refresh: %s", err)
+	var err error
+	var databases []CatalogDatabase
+	if databases, err = m.service.iceberg.ListDatabases(ctx); err != nil {
+		m.logger.Error(ctx, "failed scheduled table refresh: could not list databases: %s", err)
 
 		return
 	}
 
-	m.logger.Info(ctx, "finished scheduled table refresh")
+	failures := 0
+	for _, database := range databases {
+		if ctx.Err() != nil {
+			return
+		}
+
+		if database.Name == "" {
+			failures++
+			m.logger.Error(ctx, "failed scheduled table refresh: empty database name")
+
+			continue
+		}
+
+		if err := m.sqlClient.WithTx(ctx, func(cttx sqlc.Tx) error {
+			_, err := m.service.RefreshDatabase(cttx, database.Name)
+
+			return err
+		}); err != nil {
+			failures++
+			m.logger.Error(ctx, "failed scheduled table refresh for database %s: %s", database.Name, err)
+		}
+	}
+
+	m.logger.Info(ctx, "finished scheduled table refresh for %d databases with %d failures", len(databases), failures)
 }
